@@ -1,0 +1,83 @@
+name: Build LocalRock Saros 20 iOS test
+
+on:
+  push:
+    branches:
+      - ios-saros20-test-build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.0.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare dependencies and test configuration
+        shell: bash
+        run: |
+          xcodebuild -version
+          java -version
+          chmod +x gradlew
+          git clone --depth 1 --branch 2.4.2 https://github.com/emqx/CocoaMQTT.git ../CocoaMQTT-master
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("iosApp/iosApp/ContentView.swift")
+          original = p.read_text()
+          old = "pairingFactory: VacuumPairingFactory()"
+          assert old in original, "Pairing configuration has changed"
+          p.write_text(original.replace(old, "pairingFactory: nil"))
+          PY
+
+      - name: Build unsigned device app
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/localrock-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            PRODUCT_BUNDLE_IDENTIFIER=com.ztikkan.localrock.saros20test \
+            INFOPLIST_KEY_CFBundleDisplayName="LocalRock Test" \
+            build
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          APP=$(find "$RUNNER_TEMP/localrock-derived/Build/Products/Release-iphoneos" -maxdepth 1 -type d -name '*.app' -print -quit)
+          test -n "$APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          APP_EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          lipo -archs "$APP/$APP_EXEC"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          ditto "$APP" "$RUNNER_TEMP/ipa/Payload/$(basename "$APP")"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry "$GITHUB_WORKSPACE/LocalRock-Saros20-unsigned.ipa" Payload
+          unzip -tq "$GITHUB_WORKSPACE/LocalRock-Saros20-unsigned.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalRock-Saros20-iOS-unsigned
+          path: LocalRock-Saros20-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
